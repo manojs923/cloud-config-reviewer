@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Cloud Config Reviewer</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --high: #f85149;
+    --medium: #d29922;
+    --ok: #3fb950;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 32px 16px;
+  }
+  .wrap { max-width: 780px; margin: 0 auto; }
+  h1 { font-size: 1.6rem; margin-bottom: 4px; }
+  p.sub { color: var(--muted); margin-top: 0; }
+  textarea {
+    width: 100%;
+    min-height: 240px;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    font-family: "SF Mono", Consolas, monospace;
+    font-size: 0.9rem;
+    resize: vertical;
+  }
+  button {
+    margin-top: 12px;
+    background: var(--accent);
+    color: #0d1117;
+    border: none;
+    padding: 10px 20px;
+    border-radius: 6px;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 0.95rem;
+  }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
+  .samples { margin-top: 8px; }
+  .samples button {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    font-weight: 400;
+    margin-right: 8px;
+    padding: 6px 12px;
+    font-size: 0.85rem;
+  }
+  #result { margin-top: 24px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 12px;
+  }
+  .badge {
+    display: inline-block;
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    margin-right: 8px;
+  }
+  .badge.HIGH { background: rgba(248,81,73,0.15); color: var(--high); }
+  .badge.MEDIUM { background: rgba(210,153,34,0.15); color: var(--medium); }
+  .explanation { white-space: pre-wrap; line-height: 1.55; }
+  #status { color: var(--muted); margin-top: 8px; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>☁️ Cloud Config Reviewer</h1>
+  <p class="sub">Paste an IAM policy JSON. Get real least-privilege issues, explained.</p>
+
+  <textarea id="policyInput" placeholder='{"Version": "2012-10-17", "Statement": [...]}'></textarea>
+
+  <div class="samples">
+    <button onclick="loadSample('bad')">Load risky sample</button>
+    <button onclick="loadSample('good')">Load safe sample</button>
+  </div>
+
+  <div>
+    <button id="reviewBtn" onclick="review()">Review Policy</button>
+  </div>
+  <div id="status"></div>
+
+  <div id="result"></div>
+</div>
+
+<script>
+const API_ENDPOINT = "https://9fxzqjlqv3.execute-api.ap-south-1.amazonaws.com/review";
+
+const samples = {
+  bad: {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": "s3:*",
+        "Resource": "*"
+      },
+      {
+        "Effect": "Allow",
+        "Action": "iam:CreateAccessKey",
+        "Resource": "*"
+      }
+    ]
+  },
+  good: {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": ["s3:GetObject", "s3:PutObject"],
+        "Resource": "arn:aws:s3:::my-app-bucket/*",
+        "Condition": {
+          "Bool": { "aws:MultiFactorAuthPresent": "true" }
+        }
+      }
+    ]
+  }
+};
+
+function loadSample(kind) {
+  document.getElementById('policyInput').value = JSON.stringify(samples[kind], null, 2);
+}
+
+async function review() {
+  const btn = document.getElementById('reviewBtn');
+  const status = document.getElementById('status');
+  const resultDiv = document.getElementById('result');
+  const policyText = document.getElementById('policyInput').value.trim();
+
+  if (!policyText) {
+    status.textContent = "Paste a policy first.";
+    return;
+  }
+
+  btn.disabled = true;
+  status.textContent = "Analyzing...";
+  resultDiv.innerHTML = "";
+
+  try {
+    const res = await fetch(API_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ policy: policyText })
+    });
+    const data = await res.json();
+
+    if (data.error) {
+      status.textContent = "Error: " + data.error;
+      btn.disabled = false;
+      return;
+    }
+
+    status.textContent = `${data.issue_count} issue(s) found`;
+
+    let html = "";
+    if (data.issues && data.issues.length) {
+      data.issues.forEach(issue => {
+        html += `<div class="card">
+          <span class="badge ${issue.severity}">${issue.severity}</span>
+          <strong>${issue.issue}</strong>
+          <div style="color: var(--muted); margin-top: 6px;">${issue.detail}</div>
+        </div>`;
+      });
+    }
+    html += `<div class="card"><div class="explanation">${data.explanation}</div></div>`;
+    resultDiv.innerHTML = html;
+  } catch (err) {
+    status.textContent = "Request failed: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+</script>
+</body>
+</html>
